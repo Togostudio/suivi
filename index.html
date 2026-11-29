@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>TogoTrack – Suivi en direct</title>
+<link rel="icon" href="logo.png">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  :root { --bleu:#1e3a4c; --turquoise:#1fb0a6; }
+  html,body { margin:0; height:100%; font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif; background:var(--bleu); color:#fff; }
+  #carte { position:absolute; inset:0 0 auto 0; bottom:190px; }
+  #panneau { position:absolute; left:0; right:0; bottom:0; height:190px; box-sizing:border-box; padding:14px 18px calc(14px + env(safe-area-inset-bottom)); background:var(--bleu); }
+  .ligne { display:flex; align-items:center; gap:12px; }
+  .logo { width:44px; height:44px; border-radius:11px; }
+  h1 { font-size:18px; margin:0; }
+  .etat { font-size:13px; opacity:.75; }
+  .stats { display:flex; justify-content:space-around; margin-top:14px; text-align:center; }
+  .stats b { display:block; font-size:24px; }
+  .stats span { font-size:12px; opacity:.7; }
+  .alerte { position:absolute; top:12px; left:12px; right:12px; z-index:1000; padding:12px 14px; border-radius:12px; font-size:15px; display:none; }
+  .alerte.orange { background:#ff9f0a; color:#3a2000; display:block; }
+  .alerte.gris { background:#3a3a3c; color:#fff; display:block; }
+  .point { width:18px; height:18px; border-radius:50%; background:var(--turquoise); border:3px solid #fff; box-shadow:0 0 0 6px rgba(31,176,166,.35); }
+</style>
+</head>
+<body>
+<div id="carte"></div>
+<div id="alerte" class="alerte"></div>
+<div id="panneau">
+  <div class="ligne">
+    <img class="logo" src="logo.png" alt="TogoTrack">
+    <div><h1 id="nom">Suivi en direct</h1><div class="etat" id="etat">Chargement…</div></div>
+  </div>
+  <div class="stats">
+    <div><b id="km">–</b><span>km</span></div>
+    <div><b id="vit">–</b><span>km/h</span></div>
+    <div><b id="duree">–</b><span>durée</span></div>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.apple-cloudkit.com/ck/2/cloudkit.js"></script>
+<script>
+// ====== À REMPLIR : jetons d'API CloudKit (tableau de bord CloudKit › Tokens & Keys) ======
+const JETON = { development: "COLLER_ICI_LE_JETON_DEVELOPMENT", production: "COLLER_ICI_LE_JETON_PRODUCTION" };
+// ==========================================================================================
+const params = new URLSearchParams(location.search);
+const id = params.get("id");
+const env = params.get("env") === "development" ? "development" : "production";
+const en = !navigator.language.startsWith("fr");
+const T = (fr, eng) => en ? eng : fr;
+
+const carte = L.map("carte", { zoomControl: false }).setView([48.9, 7.5], 12);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(carte);
+const trace = L.polyline([], { color: "#ff9f0a", weight: 5 }).addTo(carte);
+const marqueur = L.marker([0, 0], { icon: L.divIcon({ className: "", html: '<div class="point"></div>', iconSize: [24, 24], iconAnchor: [12, 12] }) });
+let premiere = true;
+
+CloudKit.configure({ containers: [{
+  containerIdentifier: "iCloud.com.christophemilde.TogoTrack",
+  apiTokenAuth: { apiToken: JETON[env], persist: false },
+  environment: env
+}] });
+const base = CloudKit.getDefaultContainer().publicCloudDatabase;
+
+const il_y_a = ms => { const m = Math.round((Date.now() - ms) / 60000);
+  return m < 1 ? T("à l'instant", "just now") : m < 60 ? T(`il y a ${m} min`, `${m} min ago`) : T(`il y a ${Math.floor(m/60)} h ${m%60}`, `${Math.floor(m/60)} h ${m%60} ago`); };
+const duree = ms => { const m = Math.floor(ms / 60000); return `${Math.floor(m/60)}:${String(m%60).padStart(2,"0")}`; };
+
+function alerte(texte, classe) { const a = document.getElementById("alerte"); a.textContent = texte; a.className = "alerte " + (texte ? classe : ""); }
+
+async function charger() {
+  if (!id) { document.getElementById("etat").textContent = T("Lien incomplet.", "Incomplete link."); return; }
+  try {
+    const rep = await base.fetchRecords(id);
+    if (rep.hasErrors || !rep.records.length) throw new Error();
+    const f = rep.records[0].fields, v = k => f[k] ? f[k].value : undefined;
+    const lat = v("lat") || [], lon = v("lon") || [];
+    const pts = lat.map((la, i) => [la, lon[i]]);
+    document.getElementById("nom").textContent = v("nom") || "TogoTrack";
+    document.getElementById("km").textContent = ((v("distance") || 0) / 1000).toFixed(1).replace(".", ",");
+    document.getElementById("vit").textContent = Math.round(v("vitesse") || 0);
+    const actif = v("actif") === 1, maj = v("maj"), debut = v("debut");
+    document.getElementById("duree").textContent = debut ? duree((actif ? Date.now() : maj) - debut) : "–";
+    if (pts.length) {
+      trace.setLatLngs(pts);
+      marqueur.setLatLng(pts[pts.length - 1]).addTo(carte);
+      if (premiere) { carte.fitBounds(trace.getBounds(), { padding: [40, 40], maxZoom: 15 }); premiere = false; }
+    }
+    let etat = actif ? (v("pause") === 1 ? T("En pause", "Paused") : T("En direct", "Live")) : T("Sortie terminée", "Outing finished");
+    document.getElementById("etat").textContent = etat + " · " + T("mise à jour ", "updated ") + il_y_a(maj);
+    const immobile = actif && v("pause") !== 1 && v("dernierMouvement") ? (Date.now() - v("dernierMouvement")) / 60000 : 0;
+    const silence = actif ? (Date.now() - maj) / 60000 : 0;
+    if (immobile >= 10) alerte(T(`⚠️ Aucun mouvement depuis ${Math.round(immobile)} min`, `⚠️ No movement for ${Math.round(immobile)} min`), "orange");
+    else if (silence >= 5) alerte(T(`Pas de nouvelles positions depuis ${Math.round(silence)} min (sûrement pas de réseau en forêt).`, `No new position for ${Math.round(silence)} min (probably no network).`), "gris");
+    else alerte("", "");
+  } catch (e) {
+    document.getElementById("etat").textContent = T("Suivi introuvable ou pas encore commencé.", "Tracking not found or not started yet.");
+  }
+}
+charger();
+setInterval(charger, 30000);
+</script>
+</body>
+</html>
