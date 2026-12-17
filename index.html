@@ -54,7 +54,7 @@ const carte = L.map("carte", { zoomControl: false }).setView([48.9, 7.5], 12);
 L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: "© OpenStreetMap" }).addTo(carte);
 const trace = L.polyline([], { color: "#ff9f0a", weight: 5 }).addTo(carte);
 const marqueur = L.marker([0, 0], { icon: L.divIcon({ className: "", html: '<div class="point"></div>', iconSize: [24, 24], iconAnchor: [12, 12] }) });
-let premiere = true;
+let premiere = true, dejaVu = false;
 
 CloudKit.configure({ containers: [{
   containerIdentifier: "iCloud.com.christophemilde.TogoTrack",
@@ -73,8 +73,14 @@ async function charger() {
   if (!id) { document.getElementById("etat").textContent = T("Lien incomplet.", "Incomplete link."); return; }
   try {
     const rep = await base.fetchRecords(id);
-    if (rep.hasErrors || !rep.records.length) throw new Error();
+    if (rep.hasErrors || !rep.records.length) {
+      const code = rep.errors && rep.errors[0] && rep.errors[0].ckErrorCode;
+      throw { introuvable: !rep.hasErrors || code === "NOT_FOUND" };
+    }
     const f = rep.records[0].fields, v = k => f[k] ? f[k].value : undefined;
+    // Ancien suivi (plus de 24 h sans mise à jour) : on n'affiche plus les positions
+    if (v("maj") && Date.now() - v("maj") > 24 * 3600000) throw { introuvable: true };
+    dejaVu = true;
     const lat = v("lat") || [], lon = v("lon") || [];
     const pts = lat.map((la, i) => [la, lon[i]]);
     document.getElementById("nom").textContent = v("nom") || "TogoTrack";
@@ -95,7 +101,14 @@ async function charger() {
     else if (silence >= 5) alerte(T(`Pas de nouvelles positions depuis ${Math.round(silence)} min (sûrement pas de réseau en forêt).`, `No new position for ${Math.round(silence)} min (probably no network).`), "gris");
     else alerte("", "");
   } catch (e) {
-    document.getElementById("etat").textContent = T("Suivi introuvable ou pas encore commencé.", "Tracking not found or not started yet.");
+    if (dejaVu && !(e && e.introuvable)) return;   // simple coupure réseau : on garde l'affichage
+    if (dejaVu) {
+      // La fiche vient d'être effacée par l'appli : la sortie est terminée
+      trace.setLatLngs([]); carte.removeLayer(marqueur); alerte("", "");
+      document.getElementById("etat").textContent = T("Sortie terminée · les positions ont été effacées.", "Outing finished · positions have been deleted.");
+    } else {
+      document.getElementById("etat").textContent = T("Suivi terminé ou pas encore commencé. Les positions sont effacées à la fin de la sortie.", "Tracking finished or not started yet. Positions are deleted when the outing ends.");
+    }
   }
 }
 charger();
